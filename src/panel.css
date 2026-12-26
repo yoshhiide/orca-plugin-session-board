@@ -64,8 +64,9 @@ main > section.board { grid-template-columns: repeat(auto-fit, minmax(min(100%, 
 .row-kind {
   font-size: 11px; font-weight: 600; color: var(--orca-muted-foreground, GrayText);
 }
-.row-title, .row-origin, .row-reason, .row-launch { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.row-launch { color: var(--orca-muted-foreground, GrayText); font-size: 11px; }
+.row-title, .row-origin, .row-reason { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-launch { word-break: keep-all; overflow-wrap: anywhere; white-space: normal; color: var(--orca-muted-foreground, GrayText); font-size: 11px; }
+.row-line:has(.row-launch) + .row-line { margin-top: 3px; }
 .row-origin:has(+ .row-reason) { max-width: 45%; }
 .row-reason { flex: 0 1 auto; }
 .row-reason::before { content: '· '; }

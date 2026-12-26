@@ -1,8 +1,8 @@
 import { copy, joinCopy, type Copy } from './language'
 import { execFile } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
-import { workerLaunch } from './launch'
-import { activityWindow, itemState, sessionState, withinActivityWindow, type Batch, type Row, type Transition } from './model'
+import { ItemWorkers } from './item-workers'
+import { activityWindow, itemState, sessionState, withinActivityWindow, type Batch, type LinkedWorker, type Row, type Transition } from './model'
 
 type RecordData = Record<string, unknown>
 export type Cli = (...args: string[]) => Promise<RecordData>
@@ -97,8 +97,12 @@ async function items(run: Cli, bot: string, origin: string, agent: string, clock
       if (seen.has(uid)) throw new Error('pagination_changed')
       seen.add(uid)
       const links = list(item.links).filter(link => link.kind === 'dispatch')
+      const linked = new Map<string, LinkedWorker>()
       for (const link of links) {
+        const first = dispatch(link.ref)
         const ref = dispatch(link.latest ?? link.ref)
+        if (ref !== first) linked.set(ref, {ref, latestOf:first})
+        if (!linked.has(first)) linked.set(first, {ref:first})
         if (withinActivityWindow(link.settledAt, now)) {
           settlements.set(ref, Math.max(settlements.get(ref) ?? 0, link.settledAt))
         }
@@ -117,8 +121,7 @@ async function items(run: Cli, bot: string, origin: string, agent: string, clock
         questionId: text(item.waitingAsk) || (state === 'input' ? text(optional(item.question).eventId) : '') || undefined,
         // An Item is worked on by its Bot, whose agent `bot list` names.
         launch: agent ? { agent } : undefined,
-        workers: links
-          .flatMap(link => link.latest ? [dispatch(link.ref), dispatch(link.latest)] : [dispatch(link.ref)]),
+        workers: [...linked.values()],
         cursor: text(item.lastEventId) || undefined, reason: reason || undefined
       })
     }
@@ -152,7 +155,7 @@ async function workerInventory(run: Cli) {
 
 type Workers = { rows: Row[]; panes: Set<string>; handles: Set<string>; sessions: Set<string>; uncertainWorkspaces: Set<string>; incomplete: boolean }
 async function workers(run: Cli, work: RecordData[], bot: string, origin: string, now: number,
-  inventory: Map<string, RecordData>, settlements: Map<string, number>): Promise<Workers> {
+  inventory: Map<string, RecordData>, settlements: Map<string, number>, linked: ItemWorkers): Promise<Workers> {
   const rows: Row[] = []
   const panes = new Set<string>()
   const handles = new Set<string>()
@@ -183,16 +186,16 @@ async function workers(run: Cli, work: RecordData[], bot: string, origin: string
     }
     const row: Row = {
       id: 'worker:' + bot + ':' + ref, source: 'Bot ワーカー', title: text(entry.title) || copy('Worker', 'ワーカー'),
-      origin, state, at, ref
+      origin, state, at, ref, bot
     }
     let verified = false
     try {
-      const detail = await run('orchestration', 'worker-show', '--dispatch', ref, '--full')
+      const {detail, launch} = await linked.read(run, ref)
       const info = record(detail.dispatch)
       const observed = optional(detail.observation)
       verified = info.id === ref && observed.exactWorker === true
       // Launch options describe the Dispatch itself; the observation below describes its terminal.
-      if (info.id === ref) row.launch = workerLaunch(detail)
+      row.launch = launch
       if (verified) {
         if (info.assigneePaneKey) panes.add(String(info.assigneePaneKey))
         if (info.assigneeHandle) handles.add(identifier(info.assigneeHandle))
@@ -292,6 +295,7 @@ export async function collect(run: Cli, clock = Date.now): Promise<{ batches: Ba
         const bot = identifier(entry.id)
         const origin = text(entry.name) || bot
         const agent = text(entry.agent)
+        const linked = new ItemWorkers()
         const settlements = new Map<string, number>()
         const workResult = run('bot', 'work', 'list', '--bot', bot).then(data => list(data.items))
         const hasWorkers = workResult.then(work => work.length > 0, () => false)
@@ -304,7 +308,7 @@ export async function collect(run: Cli, clock = Date.now): Promise<{ batches: Ba
             if (!work.length) return []
             inventory ??= workerInventory(run)
             const [entries] = await Promise.all([inventory, itemResult])
-            const result = await workers(run, work, bot, origin, clock(), entries, settlements)
+            const result = await workers(run, work, bot, origin, clock(), entries, settlements, linked)
             result.panes.forEach(pane => botPanes.add(pane))
             result.handles.forEach(handle => botHandles.add(handle))
             result.sessions.forEach(id => botSessions.add(id))
@@ -317,6 +321,7 @@ export async function collect(run: Cli, clock = Date.now): Promise<{ batches: Ba
             return list(data.chats)
           }).catch(() => null)
         ])
+        if (workerBatch.ok) await linked.attach(run, itemBatch.rows)
         batches.push(itemBatch, workerBatch)
         if (!workerBatch.ok || !chats) membership = false
         else chats.forEach(chat => botSessions.add(session(chat.id)))

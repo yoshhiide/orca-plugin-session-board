@@ -105,8 +105,9 @@ function sessionState(value, outcome) {
   }
 }
 function visibleRows(rows) {
-  const owned = new Set(rows.flatMap((row) => row.workers ?? []));
-  return rows.filter((row) => row.source !== "Bot \u30EF\u30FC\u30AB\u30FC" || !owned.has(row.ref));
+  const key = (row, ref) => JSON.stringify([row.bot, ref]);
+  const owned = new Set(rows.flatMap((row) => row.workers?.map((link) => key(row, link.ref)) ?? []));
+  return rows.filter((row) => row.source !== "Bot \u30EF\u30FC\u30AB\u30FC" || !owned.has(key(row, row.ref)));
 }
 function transition(row, to, at, via) {
   return { from: row.state, to, at, via };
@@ -133,12 +134,54 @@ function workerLaunch(detail) {
   const effective = record(launch.effective);
   const agent = text(requested.agent) || text(options.agent) || (text(record(options.mode).mode) === "terminal" ? "" : text(effective.agent));
   if (!agent) return void 0;
-  const recorded = isRecord(launch.requested) || isRecord(launch.effective);
-  const pinned = (key) => text(effective[key]) || text(requested[key]) || (recorded ? fallback : void 0);
+  const pinned = (key) => {
+    const recorded = effective[key] === void 0 ? requested[key] : effective[key];
+    return text(effective[key]) || text(requested[key]) || (recorded === null ? fallback : void 0);
+  };
   const model = pinned("model");
   const effort = pinned("effort");
   return { agent, ...model ? { model } : {}, ...effort ? { effort } : {} };
 }
+
+// src/item-workers.ts
+var ItemWorkers = class {
+  attempts = /* @__PURE__ */ new Map();
+  async read(run, ref) {
+    this.attempts.set(ref, {});
+    const detail = await run("orchestration", "worker-show", "--dispatch", ref, "--full");
+    const dispatch2 = detail.dispatch;
+    const worker = detail.worker;
+    if (dispatch2?.id !== ref || worker?.dispatchId != null && worker.dispatchId !== ref) throw new Error("source_mismatch");
+    const previous = dispatch2.retryOfDispatchId ?? dispatch2.followUpOf;
+    const launch = workerLaunch(detail);
+    this.attempts.set(ref, {
+      launch,
+      previous: typeof previous === "string" && /^ctx_[a-zA-Z0-9_-]+$/.test(previous) ? previous : void 0
+    });
+    return { detail, launch };
+  }
+  async attach(run, rows) {
+    for (const row of rows) {
+      if (!row.workers?.length) continue;
+      const linked = /* @__PURE__ */ new Map();
+      for (const link of row.workers) {
+        let ref = link.ref;
+        while (ref && !linked.has(ref)) {
+          if (!this.attempts.has(ref)) {
+            try {
+              await this.read(run, ref);
+            } catch {
+            }
+          }
+          const attempt = this.attempts.get(ref) ?? {};
+          linked.set(ref, { ref, launch: attempt.launch, latestOf: ref === link.ref ? link.latestOf : void 0 });
+          ref = link.latestOf && ref !== link.latestOf ? attempt.previous : void 0;
+        }
+      }
+      row.workers = [...linked.values()];
+    }
+  }
+};
 
 // src/sources.ts
 function record2(value) {
@@ -237,8 +280,12 @@ async function items(run, bot, origin, agent, clock, settlements, hasWorkers) {
       if (seen.has(uid)) throw new Error("pagination_changed");
       seen.add(uid);
       const links = list(item.links).filter((link) => link.kind === "dispatch");
+      const linked = /* @__PURE__ */ new Map();
       for (const link of links) {
+        const first = dispatch(link.ref);
         const ref = dispatch(link.latest ?? link.ref);
+        if (ref !== first) linked.set(ref, { ref, latestOf: first });
+        if (!linked.has(first)) linked.set(first, { ref: first });
         if (withinActivityWindow(link.settledAt, now)) {
           settlements.set(ref, Math.max(settlements.get(ref) ?? 0, link.settledAt));
         }
@@ -260,7 +307,7 @@ async function items(run, bot, origin, agent, clock, settlements, hasWorkers) {
         questionId: text2(item.waitingAsk) || (state === "input" ? text2(optional(item.question).eventId) : "") || void 0,
         // An Item is worked on by its Bot, whose agent `bot list` names.
         launch: agent ? { agent } : void 0,
-        workers: links.flatMap((link) => link.latest ? [dispatch(link.ref), dispatch(link.latest)] : [dispatch(link.ref)]),
+        workers: [...linked.values()],
         cursor: text2(item.lastEventId) || void 0,
         reason: reason || void 0
       });
@@ -295,7 +342,7 @@ async function workerInventory(run) {
     cursor = next;
   }
 }
-async function workers(run, work, bot, origin, now, inventory, settlements) {
+async function workers(run, work, bot, origin, now, inventory, settlements, linked) {
   const rows = [];
   const panes = /* @__PURE__ */ new Set();
   const handles = /* @__PURE__ */ new Set();
@@ -330,15 +377,16 @@ async function workers(run, work, bot, origin, now, inventory, settlements) {
       origin,
       state,
       at,
-      ref
+      ref,
+      bot
     };
     let verified = false;
     try {
-      const detail = await run("orchestration", "worker-show", "--dispatch", ref, "--full");
+      const { detail, launch } = await linked.read(run, ref);
       const info2 = record2(detail.dispatch);
       const observed = optional(detail.observation);
       verified = info2.id === ref && observed.exactWorker === true;
-      if (info2.id === ref) row.launch = workerLaunch(detail);
+      row.launch = launch;
       if (verified) {
         if (info2.assigneePaneKey) panes.add(String(info2.assigneePaneKey));
         if (info2.assigneeHandle) handles.add(identifier(info2.assigneeHandle));
@@ -444,6 +492,7 @@ async function collect(run, clock = Date.now) {
         const bot = identifier(entry.id);
         const origin = text2(entry.name) || bot;
         const agent = text2(entry.agent);
+        const linked = new ItemWorkers();
         const settlements = /* @__PURE__ */ new Map();
         const workResult = run("bot", "work", "list", "--bot", bot).then((data) => list(data.items));
         const hasWorkers = workResult.then((work) => work.length > 0, () => false);
@@ -459,7 +508,7 @@ async function collect(run, clock = Date.now) {
             if (!work.length) return [];
             inventory ??= workerInventory(run);
             const [entries] = await Promise.all([inventory, itemResult]);
-            const result = await workers(run, work, bot, origin, clock(), entries, settlements);
+            const result = await workers(run, work, bot, origin, clock(), entries, settlements, linked);
             result.panes.forEach((pane) => botPanes.add(pane));
             result.handles.forEach((handle) => botHandles.add(handle));
             result.sessions.forEach((id) => botSessions.add(id));
@@ -472,6 +521,7 @@ async function collect(run, clock = Date.now) {
             return list(data.chats);
           }).catch(() => null)
         ]);
+        if (workerBatch.ok) await linked.attach(run, itemBatch.rows);
         batches.push(itemBatch, workerBatch);
         if (!workerBatch.ok || !chats) membership = false;
         else chats.forEach((chat) => botSessions.add(session(chat.id)));

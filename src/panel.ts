@@ -1,5 +1,5 @@
 import { display, language, replyMessages, type Copy } from './language'
-import { launchParts } from './launch'
+import { launchLines } from './launch'
 import { isBot, sourceNames, states, type Board, type Detail, type Source, type State } from './model'
 import type {} from './protocol'
 import { renderActivity } from './activity-view'
@@ -219,7 +219,7 @@ function render() {
   const filtered = rows.filter(row => {
     if (filter !== 'all' && (filter === 'bot') !== isBot(row)) return false
     const searchable = [label(row.title), label(row.origin), row.ref, label(sourceNames[row.source]), kinds[row.source],
-      label(states[row.state]), row.reason, ...launchParts(row.launch, 'en'), ...launchParts(row.launch, 'ja')].join(' ')
+      label(states[row.state]), row.reason, ...launchLines(row, 'en'), ...launchLines(row, 'ja')].join(' ')
       .normalize('NFKC').toLocaleLowerCase('ja')
     return words.every(word => searchable.includes(word))
   })
@@ -251,8 +251,7 @@ function render() {
         secondary.append(time)
       }
       control.append(primary, secondary)
-      const launch = launchParts(row.launch, locale).join(' · ')
-      if (launch) {
+      for (const launch of launchLines(row, locale)) {
         const line = node('span', '', 'row-line')
         line.append(node('span', launch, 'row-launch'))
         control.append(line)
@@ -330,10 +329,9 @@ function renderDetails() {
   const badge = node('span', label(states[state]) + (row.stale ? t(' (unavailable)', '（取得不能）') : ''), 'badge ' + state)
   details.replaceChildren(meta, badge)
   if (row.at) details.append(node('p', t('Updated: ', '更新：') + stamp(row.at), 'small detail-updated'))
-  const launch = launchParts(row.launch, locale)
-  if (launch.length) details.append(node('p', launch.join(' · '), 'small detail-launch'))
+  for (const line of launchLines(row, locale)) details.append(node('p', line, 'small detail-launch'))
   // Orca's CLI records a model and effort only for workers it launched.
-  if (row.launch && !row.launch.model && !row.launch.effort) details.append(node('p',
+  if (!row.workers?.length && row.launch && !row.launch.model && !row.launch.effort) details.append(node('p',
     t('Orca does not report the model or effort here.', 'モデルと推論レベルはOrcaから通知されません。'), 'small detail-launch'))
   const reason = currentDetail?.reason ?? (state === 'external' && !row.stale ? row.reason : undefined)
   if (reason && reason !== currentDetail?.question?.prompt) details.append(node('p', reason, 'detail-reason'))
