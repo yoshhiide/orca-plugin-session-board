@@ -1,5 +1,5 @@
 import { copy, display, type Copy, type Language } from './language'
-import type { Launch } from './model'
+import type { Launch, Row } from './model'
 
 type Data = Record<string, unknown>
 // Local readers: sources.ts imports this module, so it cannot import theirs.
@@ -24,9 +24,10 @@ export function workerLaunch(detail: Data): Launch | undefined {
   const agent = text(requested.agent) || text(options.agent) ||
     (text(record(options.mode).mode) === 'terminal' ? '' : text(effective.agent))
   if (!agent) return undefined
-  const recorded = isRecord(launch.requested) || isRecord(launch.effective)
-  const pinned = (key: 'model' | 'effort'): Copy | undefined =>
-    text(effective[key]) || text(requested[key]) || (recorded ? fallback : undefined)
+  const pinned = (key: 'model' | 'effort'): Copy | undefined => {
+    const recorded = effective[key] === undefined ? requested[key] : effective[key]
+    return text(effective[key]) || text(requested[key]) || (recorded === null ? fallback : undefined)
+  }
   const model = pinned('model')
   const effort = pinned('effort')
   return { agent, ...(model ? { model } : {}), ...(effort ? { effort } : {}) }
@@ -38,4 +39,16 @@ export function launchParts(launch: Launch | undefined, locale: Language): strin
   const labelled = (key: keyof Launch, value: Copy | undefined): string[] => value === undefined ? [] :
     [display(labels[key], locale) + ' ' + display(value, locale)]
   return [...labelled('agent', launch.agent), ...labelled('model', launch.model), ...labelled('effort', launch.effort)]
+}
+
+export function launchLines(row: Row, locale: Language): string[] {
+  const parent = launchParts(row.launch, locale).join(' · ')
+  const lines = parent ? [row.workers?.length ? 'Bot · ' + parent : parent] : []
+  for (const {ref, latestOf, launch} of row.workers ?? []) {
+    const worker = (locale === 'ja' ? 'ワーカー ' : 'Worker ') + ref
+    const relation = !latestOf ? '' : locale === 'ja' ? '（最新、初回 ' + latestOf + '）' : ' (latest for ' + latestOf + ')'
+    const values = launchParts(launch, locale).join(' · ') || (locale === 'ja' ? '取得不能' : 'Unavailable')
+    lines.push(worker + relation + ' · ' + values)
+  }
+  return lines
 }

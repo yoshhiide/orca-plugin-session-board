@@ -41,7 +41,7 @@ test('採用したターミナルで補完されたAgentは実行の証拠にな
 
 test('文字列でない値と空白は無視し、Agentが決まらなければモデルも載せない', () => {
   const launch = { effective: { agent: ' codex ', model: ['gpt-6.2-sol'], effort: { level: 'high' } } }
-  assert.deepEqual(workerLaunch(record({ ...structured, launch })), { agent: 'codex', model: defaultModel, effort: defaultModel })
+  assert.deepEqual(workerLaunch(record({ ...structured, launch })), { agent: 'codex' })
   assert.equal(workerLaunch(record({ agent: ' ', mode: { mode: 'terminal' }, launch: { requested: { agent: '', model: 'opus', effort: 'high' } } })), undefined)
   assert.equal(workerLaunch(record({ agent: 7, launch: { effective: { agent: false, model: 'opus', effort: 'high' } } })), undefined)
 })

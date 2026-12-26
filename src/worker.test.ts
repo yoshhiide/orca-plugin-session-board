@@ -13,7 +13,7 @@ const fixedNow = () => 1000
 
 const item: Row = {
   id:'item:bot:item-key', source:'Bot Item', title:'公開前の確認', origin:'サンプル Bot · #3',
-  state:'working', ref:'item-key', at:100, cursor:'e1', workers:['ctx_sample']
+  state:'working', ref:'item-key', at:100, cursor:'e1', workers:[{ref:'ctx_sample'}]
 }
 const terminal: Row = {
   id:'terminal:["normal","pane"]', source:'Orca ターミナル', title:'通常の検証', origin:'サンプル',

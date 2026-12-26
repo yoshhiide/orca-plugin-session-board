@@ -13,9 +13,10 @@ export const sourceNames: Record<Source, Copy> = {
 export type Transition = { from: State; to: State; at: number; via: Copy }
 /** The agent CLI a row runs on, with the model and reasoning effort Orca recorded for its launch. */
 export type Launch = { agent?: string; model?: Copy; effort?: Copy }
+export type LinkedWorker = { ref: string; latestOf?: string; launch?: Launch }
 export type Row = {
   id: string; source: Source; title: Copy; origin: Copy; state: State; at: number;
-  reason?: string; ref: string; chat?: string; workers?: string[]; cursor?: string;
+  reason?: string; ref: string; chat?: string; workers?: LinkedWorker[]; cursor?: string;
   pane?: string; target?: string; targetIncarnation?: string; workspace?: string;
   bot?: string; questionId?: string; stateAt?: number; launch?: Launch
 }
@@ -97,9 +98,10 @@ export function isBot(row: Row): boolean {
   return row.source === 'Bot Item' || row.source === 'Bot ワーカー'
 }
 
-export function visibleRows(rows: Row[]): Row[] {
-  const owned = new Set(rows.flatMap(row => row.workers ?? []))
-  return rows.filter(row => row.source !== 'Bot ワーカー' || !owned.has(row.ref))
+export function visibleRows<T extends Row>(rows: T[]): T[] {
+  const key = (row: Row, ref: string) => JSON.stringify([row.bot, ref])
+  const owned = new Set(rows.flatMap(row => row.workers?.map(link => key(row, link.ref)) ?? []))
+  return rows.filter(row => row.source !== 'Bot ワーカー' || !owned.has(key(row, row.ref)))
 }
 
 export function transition(row: Row, to: State, at: number, via: Copy): Transition {

@@ -21,7 +21,7 @@ export function createMonitor(run: Cli, notify: (row: Row, move: Transition) => 
     const now = clock()
     return visibleRows([...cache.values()].flatMap(source => source.rows.filter(row =>
       withinActivityWindow(row.at, now)).map(row =>
-      ({...row, stale: !source.ok})))) as Board['rows']
+      ({...row, stale: !source.ok}))))
   }
 
   function expiresIn() {
