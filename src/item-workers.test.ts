@@ -78,3 +78,22 @@ test('work listに残らない中間の起動をたどり、再試行・重複�
   assert.deepEqual(rows.map(row=>row.ref), ['i'])
   assert.deepEqual(rows[0].workers?.map(w=>[w.ref,w.launch?.model]), calls.map(id=>[id,id]))
 })
+
+test('一覧と詳細では起動IDと値だけを表示し、読み上げと検索には項目名を残す', () => {
+  const fallback = { en:'default', ja:'既定' }
+  const row = {...item, workers:[
+    {ref:'ctx_two', latestOf:'ctx_one', launch:{agent:'codex', model:'gpt-6.3-astra', effort:'medium'}},
+    {ref:'ctx_one', launch:{agent:'codex', model:fallback, effort:fallback}},
+    {ref:'ctx_three'}
+  ]}
+  assert.deepEqual(launchLines(row, 'ja', 'compact'), [
+    'Bot · claude', 'ctx_two（最新、初回 ctx_one） · codex / gpt-6.3-astra / medium',
+    'ctx_one · codex / 既定 / 既定', 'ctx_three · 取得不能'
+  ])
+  assert.deepEqual(launchLines(row, 'en', 'compact'), [
+    'Bot · claude', 'ctx_two (latest for ctx_one) · codex / gpt-6.3-astra / medium',
+    'ctx_one · codex / default / default', 'ctx_three · Unavailable'
+  ])
+  assert.equal(launchLines(row, 'ja')[2], 'ワーカー ctx_one · エージェント codex · モデル 既定 · 推論レベル 既定')
+  assert.deepEqual(launchLines({...item, workers:undefined}, 'en', 'compact'), ['claude'])
+})

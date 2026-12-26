@@ -32,18 +32,19 @@ var labels = {
   model: copy("Model", "\u30E2\u30C7\u30EB"),
   effort: copy("Effort", "\u63A8\u8AD6\u30EC\u30D9\u30EB")
 };
-function launchParts(launch, locale3) {
+function launchParts(launch, locale3, format = "labelled") {
   if (!launch) return [];
-  const labelled = (key, value) => value === void 0 ? [] : [display(labels[key], locale3) + " " + display(value, locale3)];
-  return [...labelled("agent", launch.agent), ...labelled("model", launch.model), ...labelled("effort", launch.effort)];
+  const part = (key, value) => value === void 0 ? [] : [(format === "compact" ? "" : display(labels[key], locale3) + " ") + display(value, locale3)];
+  return [...part("agent", launch.agent), ...part("model", launch.model), ...part("effort", launch.effort)];
 }
-function launchLines(row, locale3) {
-  const parent = launchParts(row.launch, locale3).join(" \xB7 ");
+function launchLines(row, locale3, format = "labelled") {
+  const valuesFor = (launch) => launchParts(launch, locale3, format).join(format === "compact" ? " / " : " \xB7 ");
+  const parent = valuesFor(row.launch);
   const lines = parent ? [row.workers?.length ? "Bot \xB7 " + parent : parent] : [];
   for (const { ref, latestOf, launch } of row.workers ?? []) {
-    const worker = (locale3 === "ja" ? "\u30EF\u30FC\u30AB\u30FC " : "Worker ") + ref;
+    const worker = format === "compact" ? ref : (locale3 === "ja" ? "\u30EF\u30FC\u30AB\u30FC " : "Worker ") + ref;
     const relation = !latestOf ? "" : locale3 === "ja" ? "\uFF08\u6700\u65B0\u3001\u521D\u56DE " + latestOf + "\uFF09" : " (latest for " + latestOf + ")";
-    const values = launchParts(launch, locale3).join(" \xB7 ") || (locale3 === "ja" ? "\u53D6\u5F97\u4E0D\u80FD" : "Unavailable");
+    const values = valuesFor(launch) || (locale3 === "ja" ? "\u53D6\u5F97\u4E0D\u80FD" : "Unavailable");
     lines.push(worker + relation + " \xB7 " + values);
   }
   return lines;
@@ -477,6 +478,16 @@ function accept(value) {
 function rowButton(id) {
   return [...results.querySelectorAll("button")].find((control) => control.dataset.row === id);
 }
+function launchElements(row, detail = false) {
+  const descriptions = launchLines(row, locale2);
+  return launchLines(row, locale2, "compact").map((text, index) => {
+    const line = detail ? node("p", "", "small detail-launch") : node("span", "", "row-line");
+    const visible = node("span", text, detail ? "" : "row-launch");
+    visible.setAttribute("aria-hidden", "true");
+    line.append(visible, node("span", descriptions[index], "sr-only"));
+    return line;
+  });
+}
 function render() {
   selectControls(tabbar, filter);
   selectControls(viewbar, layout);
@@ -542,12 +553,7 @@ function render() {
         time2.dateTime = new Date(row.at).toISOString();
         secondary.append(time2);
       }
-      control.append(primary, secondary);
-      for (const launch of launchLines(row, locale2)) {
-        const line = node("span", "", "row-line");
-        line.append(node("span", launch, "row-launch"));
-        control.append(line);
-      }
+      control.append(primary, secondary, ...launchElements(row));
       const item = node("li");
       item.className = "entry-row";
       item.append(control);
@@ -626,7 +632,7 @@ function renderDetails() {
   const badge = node("span", label(states[state]) + (row.stale ? t2(" (unavailable)", "\uFF08\u53D6\u5F97\u4E0D\u80FD\uFF09") : ""), "badge " + state);
   details.replaceChildren(meta, badge);
   if (row.at) details.append(node("p", t2("Updated: ", "\u66F4\u65B0\uFF1A") + stamp(row.at), "small detail-updated"));
-  for (const line of launchLines(row, locale2)) details.append(node("p", line, "small detail-launch"));
+  details.append(...launchElements(row, true));
   if (!row.workers?.length && row.launch && !row.launch.model && !row.launch.effort) details.append(node(
     "p",
     t2("Orca does not report the model or effort here.", "\u30E2\u30C7\u30EB\u3068\u63A8\u8AD6\u30EC\u30D9\u30EB\u306FOrca\u304B\u3089\u901A\u77E5\u3055\u308C\u307E\u305B\u3093\u3002"),
