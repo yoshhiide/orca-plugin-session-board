@@ -11,11 +11,13 @@ export const sourceNames: Record<Source, Copy> = {
   'Orca チャット': copy('Orca chat', 'Orca チャット'), 'Orca ターミナル': copy('Orca terminal', 'Orca ターミナル')
 }
 export type Transition = { from: State; to: State; at: number; via: Copy }
+/** The agent CLI a row runs on, with the model and reasoning effort Orca recorded for its launch. */
+export type Launch = { agent?: string; model?: Copy; effort?: Copy }
 export type Row = {
   id: string; source: Source; title: Copy; origin: Copy; state: State; at: number;
   reason?: string; ref: string; chat?: string; workers?: string[]; cursor?: string;
   pane?: string; target?: string; targetIncarnation?: string; workspace?: string;
-  bot?: string; questionId?: string; stateAt?: number
+  bot?: string; questionId?: string; stateAt?: number; launch?: Launch
 }
 export const activityWindow = 120 * 60 * 60 * 1000
 

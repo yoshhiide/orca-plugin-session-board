@@ -79,7 +79,7 @@ test('端末イベントは同じセッションだけを更新し、再生と�
 const longReason = '確認後に関係者へ案内します。'.repeat(24)
 const mockCli = (change: { denyBot?: boolean; handle?: string; chatId?:string; incarnation?: string } = {}): Cli => async (...args) => {
   switch (args.slice(0, 3).join(' ')) {
-    case 'bot list': return { bots:[{id:'sample-bot',name:'サンプル Bot'}],unreachable:[] }
+    case 'bot list': return { bots:[{id:'sample-bot',name:'サンプル Bot',agent:'codex'}],unreachable:[] }
     case 'bot item list': return { botId:'sample-bot',items:[{
       uid:'item-key',number:3,title:item.title,status:'needs_you',updatedAt:100,question:{gist:longReason},
       links:[{kind:'dispatch',ref:'ctx_sample'}],lastEventId:'e1'
@@ -92,13 +92,14 @@ const mockCli = (change: { denyBot?: boolean; handle?: string; chatId?:string; i
       return {bot:'サンプル Bot',chats:[{id:change.chatId ?? 'bot-chat'}]}
     case 'orchestration worker-show --dispatch':
       return { dispatch:{id:'ctx_sample',assigneePaneKey:'worker-pane'},
-        observation:{exactWorker:true,agentWait:null} }
+        observation:{exactWorker:true,agentWait:null}, worker:{startOptions:{agent:'codex',mode:{mode:'structured'},
+          launch:{requested:{agent:'codex',model:null,effort:null},effective:{agent:'codex',model:'gpt-6.2-sol',effort:'medium'}}}} }
     case 'agent list': return {agents:[
-      {kind:'chat',hostId:'local',updatedAt:100,orcaSessionId:'orca_session_id:bot-chat',title:'Bot'},
-      {kind:'chat',hostId:'local',updatedAt:100,orcaSessionId:'orca_session_id:other-chat',title:'通常'},
+      {kind:'chat',hostId:'local',updatedAt:100,orcaSessionId:'orca_session_id:bot-chat',title:'Bot',agent:'claude'},
+      {kind:'chat',hostId:'local',updatedAt:100,orcaSessionId:'orca_session_id:other-chat',title:'通常',agent:'claude'},
       {kind:'terminal',hostId:'local',updatedAt:100,orcaSessionId:'orca_session_id:worker',paneKey:'worker-pane'},
       {kind:'terminal',hostId:'local',updatedAt:100,orcaSessionId:'orca_session_id:normal',paneKey:'pane',worktreeId:'workspace',
-        state:'working', title:terminal.title, workspace:terminal.origin}
+        state:'working', title:terminal.title, workspace:terminal.origin, agent:'codex'}
     ]}
     case 'terminal list': return {terminals:[
       {handle:change.handle ?? 'term_sample',recordedPaneKey:'pane',executionHostId:'local',worktreeId:'workspace',
@@ -132,6 +133,26 @@ test('Bot所有のチャットと端末を除外し、権限エラーを空一�
   assert.equal(result.batches.find(batch => batch.key === 'terminal-list')?.rows[0].pane, 'qa-tab:qa-leaf')
   assert.equal(normal?.rows[1].target, 'term_sample')
   assert.equal((await collect(mockCli({denyBot:true}), fixedNow)).batches.find(batch => batch.key === 'agents')?.ok, false)
+})
+
+test('Agent、モデル、推論レベルをワーカーの起動記録とBot・セッションのAgentから各行に載せる', async () => {
+  const rows = (await collect(mockCli(), fixedNow)).batches.flatMap(batch => batch.rows)
+  const launch = (id: string) => rows.find(row => row.id === id)?.launch
+  assert.deepEqual(launch('item:sample-bot:item-key'), {agent:'codex'})
+  assert.deepEqual(launch('worker:sample-bot:ctx_sample'), {agent:'codex',model:'gpt-6.2-sol',effort:'medium'})
+  assert.deepEqual(launch('chat:other-chat'), {agent:'claude'})
+  assert.deepEqual(launch(terminal.id), {agent:'codex'})
+  assert.equal(launch('terminal-ui:standalone'), undefined)
+})
+
+test('起動記録は同じDispatchのものだけを使い、端末の観測が未確認でも記録は載せる', async () => {
+  let shown: Record<string, unknown> = {dispatch:{id:'ctx_sample'},observation:{exactWorker:false},worker:{startOptions:{agent:'claude'}}}
+  const run: Cli = async (...args) => args.slice(0, 3).join(' ') === 'orchestration worker-show --dispatch' ? shown : mockCli()(...args)
+  const launch = async () => (await collect(run, fixedNow)).batches.flatMap(batch => batch.rows)
+    .find(row => row.source === 'Bot ワーカー')?.launch
+  assert.deepEqual(await launch(), {agent:'claude'})
+  shown = {...shown,dispatch:{id:'ctx_other'}}
+  assert.equal(await launch(), undefined)
 })
 
 test('120時間の境界で全ソースを選び、一覧の次ページを追い、古いワーカーを詳細照合しない', async () => {
@@ -447,6 +468,7 @@ test('Hostのパネル入口から更新・詳細・端末遷移を使い、競�
     const result = await tested.request('board.refresh')
     assert.deepEqual(result, JSON.parse(JSON.stringify(result)))
     assert.equal(result.rows.length, 4)
+    assert.deepEqual(result.rows.find(row => row.id === terminal.id)?.launch, {agent:'codex'})
     assert.equal(tested.host.callsOf('notifications.show').length, 0)
     const event = {workspaceId:null,paneKey:'pane',receivedAt:300,state:'blocked' as const,
       sessionId:'normal',mainAgent:{state:'blocked' as const,stateStartedAt:299}}
