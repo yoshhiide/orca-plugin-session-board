@@ -25,6 +25,19 @@ var replyMessages = {
   "composer-unavailable": copy("Could not focus the input. Check the reply destination in Orca and select the input field.", "\u5165\u529B\u6B04\u306B\u30D5\u30A9\u30FC\u30AB\u30B9\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F\u3002\u6A19\u6E96\u753B\u9762\u3067\u8FD4\u4FE1\u5148\u3092\u78BA\u8A8D\u3057\u3001\u5165\u529B\u6B04\u3092\u9078\u3093\u3067\u304F\u3060\u3055\u3044\u3002")
 };
 
+// src/launch.ts
+var fallback = copy("default", "\u65E2\u5B9A");
+var labels = {
+  agent: copy("Agent", "\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8"),
+  model: copy("Model", "\u30E2\u30C7\u30EB"),
+  effort: copy("Effort", "\u63A8\u8AD6\u30EC\u30D9\u30EB")
+};
+function launchParts(launch, locale3) {
+  if (!launch) return [];
+  const labelled = (key, value) => value === void 0 ? [] : [display(labels[key], locale3) + " " + display(value, locale3)];
+  return [...labelled("agent", launch.agent), ...labelled("model", launch.model), ...labelled("effort", launch.effort)];
+}
+
 // src/model.ts
 var states = {
   input: copy("Needs input", "\u5165\u529B\u5F85\u3061"),
@@ -175,8 +188,8 @@ function imageButton(image) {
       viewer.remove();
       if (control.isConnected) control.focus();
       else {
-        const fallback = document.querySelector('#activity-tab[aria-selected="true"]') ?? document.querySelector("#session-title");
-        if (fallback && fallback.getClientRects().length) fallback.focus();
+        const fallback2 = document.querySelector('#activity-tab[aria-selected="true"]') ?? document.querySelector("#session-title");
+        if (fallback2 && fallback2.getClientRects().length) fallback2.focus();
       }
     });
     viewer.append(close, full);
@@ -485,7 +498,9 @@ function render() {
       label(sourceNames[row.source]),
       kinds[row.source],
       label(states[row.state]),
-      row.reason
+      row.reason,
+      ...launchParts(row.launch, "en"),
+      ...launchParts(row.launch, "ja")
     ].join(" ").normalize("NFKC").toLocaleLowerCase("ja");
     return words.every((word) => searchable.includes(word));
   });
@@ -517,6 +532,12 @@ function render() {
         secondary.append(time2);
       }
       control.append(primary, secondary);
+      const launch = launchParts(row.launch, locale2).join(" \xB7 ");
+      if (launch) {
+        const line = node("span", "", "row-line");
+        line.append(node("span", launch, "row-launch"));
+        control.append(line);
+      }
       const item = node("li");
       item.className = "entry-row";
       item.append(control);
@@ -595,6 +616,13 @@ function renderDetails() {
   const badge = node("span", label(states[state]) + (row.stale ? t2(" (unavailable)", "\uFF08\u53D6\u5F97\u4E0D\u80FD\uFF09") : ""), "badge " + state);
   details.replaceChildren(meta, badge);
   if (row.at) details.append(node("p", t2("Updated: ", "\u66F4\u65B0\uFF1A") + stamp(row.at), "small detail-updated"));
+  const launch = launchParts(row.launch, locale2);
+  if (launch.length) details.append(node("p", launch.join(" \xB7 "), "small detail-launch"));
+  if (row.launch && !row.launch.model && !row.launch.effort) details.append(node(
+    "p",
+    t2("Orca does not report the model or effort here.", "\u30E2\u30C7\u30EB\u3068\u63A8\u8AD6\u30EC\u30D9\u30EB\u306FOrca\u304B\u3089\u901A\u77E5\u3055\u308C\u307E\u305B\u3093\u3002"),
+    "small detail-launch"
+  ));
   const reason = currentDetail?.reason ?? (state === "external" && !row.stale ? row.reason : void 0);
   if (reason && reason !== currentDetail?.question?.prompt) details.append(node("p", reason, "detail-reason"));
   const focusedReply = doc.activeElement?.dataset.replyIndex;

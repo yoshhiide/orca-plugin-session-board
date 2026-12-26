@@ -1,6 +1,7 @@
 import { copy, joinCopy, type Copy } from './language'
 import { execFile } from 'node:child_process'
 import { accessSync, constants } from 'node:fs'
+import { workerLaunch } from './launch'
 import { activityWindow, itemState, sessionState, withinActivityWindow, type Batch, type Row, type Transition } from './model'
 
 type RecordData = Record<string, unknown>
@@ -79,7 +80,7 @@ function session(value: unknown): string {
   return identifier(value).replace(/^orca_session_id:/, '')
 }
 
-async function items(run: Cli, bot: string, origin: string, clock: () => number,
+async function items(run: Cli, bot: string, origin: string, agent: string, clock: () => number,
   settlements: Map<string, number>, hasWorkers: Promise<boolean>): Promise<Row[]> {
   const rows: Row[] = []
   const seen = new Set<string>()
@@ -114,6 +115,8 @@ async function items(run: Cli, bot: string, origin: string, clock: () => number,
         origin: origin + ' · #' + String(item.number ?? uid), state, at,
         ref: uid, bot,
         questionId: text(item.waitingAsk) || (state === 'input' ? text(optional(item.question).eventId) : '') || undefined,
+        // An Item is worked on by its Bot, whose agent `bot list` names.
+        launch: agent ? { agent } : undefined,
         workers: links
           .flatMap(link => link.latest ? [dispatch(link.ref), dispatch(link.latest)] : [dispatch(link.ref)]),
         cursor: text(item.lastEventId) || undefined, reason: reason || undefined
@@ -188,6 +191,8 @@ async function workers(run: Cli, work: RecordData[], bot: string, origin: string
       const info = record(detail.dispatch)
       const observed = optional(detail.observation)
       verified = info.id === ref && observed.exactWorker === true
+      // Launch options describe the Dispatch itself; the observation below describes its terminal.
+      if (info.id === ref) row.launch = workerLaunch(detail)
       if (verified) {
         if (info.assigneePaneKey) panes.add(String(info.assigneePaneKey))
         if (info.assigneeHandle) handles.add(identifier(info.assigneeHandle))
@@ -243,6 +248,7 @@ export async function collect(run: Cli, clock = Date.now): Promise<{ batches: Ba
       if (agent.kind !== 'chat' && agent.kind !== 'terminal') throw new Error('unknown_session_kind')
       const pane = text(agent.paneKey)
       const id = agent.orcaSessionId ? session(agent.orcaSessionId) : ''
+      const agentName = text(agent.agent)
       const host = agent.hostId === 'local' ? 'local' : text(agent.hostId)
       if (host !== 'local' || (!id && !pane)) throw new Error('source_mismatch')
       const targets = terminals.filter(terminal => terminal.paneKey === pane &&
@@ -254,12 +260,13 @@ export async function collect(run: Cli, clock = Date.now): Promise<{ batches: Ba
       return [{
         id: agent.kind === 'chat' ? 'chat:' + id : 'terminal:' + JSON.stringify([id, pane]),
         source: agent.kind === 'chat' ? 'Orca チャット' : 'Orca ターミナル',
-        title: text(agent.title) || text(agent.agent) || copy('Session', 'セッション'),
+        title: text(agent.title) || agentName || copy('Session', 'セッション'),
         origin: text(agent.workspace) || text(agent.repo) || copy('This Mac', 'このMac'),
         state: sessionState(agent.state), at, ref: id ? 'orca_session_id:' + id : pane,
         pane, workspace: text(agent.worktreeId), target: target ? identifier(target.handle) : undefined,
         stateAt: agent.kind === 'terminal' && time(agent.updatedAt) <= now ? time(agent.updatedAt) : undefined,
-        targetIncarnation: text(target?.incarnationId) || undefined
+        targetIncarnation: text(target?.incarnationId) || undefined,
+        launch: agentName ? { agent: agentName } : undefined
       }]
     })
     for (const terminal of terminals) {
@@ -284,11 +291,12 @@ export async function collect(run: Cli, clock = Date.now): Promise<{ batches: Ba
       await Promise.all(bots.slice(i, i + 3).map(async entry => {
         const bot = identifier(entry.id)
         const origin = text(entry.name) || bot
+        const agent = text(entry.agent)
         const settlements = new Map<string, number>()
         const workResult = run('bot', 'work', 'list', '--bot', bot).then(data => list(data.items))
         const hasWorkers = workResult.then(work => work.length > 0, () => false)
         const itemResult = capture(bot + ':items', joinCopy([origin, copy('Items', '項目')], ' / '),
-          () => items(run, bot, origin, clock, settlements, hasWorkers))
+          () => items(run, bot, origin, agent, clock, settlements, hasWorkers))
         const [itemBatch, workerBatch, chats] = await Promise.all([
           itemResult,
           capture(bot + ':workers', joinCopy([origin, copy('Workers', 'ワーカー')], ' / '), async () => {

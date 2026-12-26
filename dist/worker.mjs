@@ -115,22 +115,48 @@ function transition(row, to, at, via) {
 // src/sources.ts
 import { execFile } from "node:child_process";
 import { accessSync, constants } from "node:fs";
-function record(value) {
+
+// src/launch.ts
+var isRecord = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+var record = (value) => isRecord(value) ? value : {};
+var text = (value) => typeof value === "string" ? value.trim().slice(0, 120) : "";
+var fallback = copy("default", "\u65E2\u5B9A");
+var labels = {
+  agent: copy("Agent", "\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8"),
+  model: copy("Model", "\u30E2\u30C7\u30EB"),
+  effort: copy("Effort", "\u63A8\u8AD6\u30EC\u30D9\u30EB")
+};
+function workerLaunch(detail) {
+  const options = record(record(detail.worker).startOptions);
+  const launch = record(options.launch);
+  const requested = record(launch.requested);
+  const effective = record(launch.effective);
+  const agent = text(requested.agent) || text(options.agent) || (text(record(options.mode).mode) === "terminal" ? "" : text(effective.agent));
+  if (!agent) return void 0;
+  const recorded = isRecord(launch.requested) || isRecord(launch.effective);
+  const pinned = (key) => text(effective[key]) || text(requested[key]) || (recorded ? fallback : void 0);
+  const model = pinned("model");
+  const effort = pinned("effort");
+  return { agent, ...model ? { model } : {}, ...effort ? { effort } : {} };
+}
+
+// src/sources.ts
+function record2(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid_response");
   return value;
 }
 function optional(value) {
-  return value == null ? {} : record(value);
+  return value == null ? {} : record2(value);
 }
 function list(value) {
   if (!Array.isArray(value)) throw new Error("invalid_response");
-  return value.map(record);
+  return value.map(record2);
 }
-function text(value, limit = 240) {
+function text2(value, limit = 240) {
   return typeof value === "string" ? value.trim().slice(0, limit) : "";
 }
 function identifier(value) {
-  const id = text(value);
+  const id = text2(value);
   if (!/^[a-zA-Z0-9_][a-zA-Z0-9_:.~-]{0,239}$/.test(id)) throw new Error("invalid_identifier");
   return id;
 }
@@ -158,10 +184,10 @@ var cli = (...args) => new Promise((resolve2, reject) => {
     encoding: "utf8"
   }, (error, stdout) => {
     try {
-      const response = record(JSON.parse(stdout));
-      if (response.ok !== true) throw new Error(text(optional(response.error).code) || "cli_failure");
+      const response = record2(JSON.parse(stdout));
+      if (response.ok !== true) throw new Error(text2(optional(response.error).code) || "cli_failure");
       if (error) throw new Error("cli_failure");
-      resolve2(record(response.result));
+      resolve2(record2(response.result));
     } catch (cause) {
       reject(cause instanceof SyntaxError ? new Error(error?.killed ? "timeout" : "cli_unavailable") : cause);
     }
@@ -186,7 +212,7 @@ function dispatch(value) {
 function session(value) {
   return identifier(value).replace(/^orca_session_id:/, "");
 }
-async function items(run, bot, origin, clock, settlements, hasWorkers) {
+async function items(run, bot, origin, agent, clock, settlements, hasWorkers) {
   const rows = [];
   const seen = /* @__PURE__ */ new Set();
   const cursors = /* @__PURE__ */ new Set();
@@ -221,23 +247,25 @@ async function items(run, bot, origin, clock, settlements, hasWorkers) {
       const at = Number.isSafeInteger(updated) && updated > 0 && updated <= now ? updated : time(item.lastActivityAt);
       if (!withinActivityWindow(at, now)) continue;
       const state = itemState(item.status);
-      const reason = state === "input" ? text(optional(item.question).gist, Infinity) : state === "external" ? text(optional(item.wait).text ?? optional(item.wait).reason, Infinity) : "";
+      const reason = state === "input" ? text2(optional(item.question).gist, Infinity) : state === "external" ? text2(optional(item.wait).text ?? optional(item.wait).reason, Infinity) : "";
       rows.push({
         id: "item:" + bot + ":" + uid,
         source: "Bot Item",
-        title: text(item.title) || copy("Item", "\u9805\u76EE"),
+        title: text2(item.title) || copy("Item", "\u9805\u76EE"),
         origin: origin + " \xB7 #" + String(item.number ?? uid),
         state,
         at,
         ref: uid,
         bot,
-        questionId: text(item.waitingAsk) || (state === "input" ? text(optional(item.question).eventId) : "") || void 0,
+        questionId: text2(item.waitingAsk) || (state === "input" ? text2(optional(item.question).eventId) : "") || void 0,
+        // An Item is worked on by its Bot, whose agent `bot list` names.
+        launch: agent ? { agent } : void 0,
         workers: links.flatMap((link) => link.latest ? [dispatch(link.ref), dispatch(link.latest)] : [dispatch(link.ref)]),
-        cursor: text(item.lastEventId) || void 0,
+        cursor: text2(item.lastEventId) || void 0,
         reason: reason || void 0
       });
     }
-    const next = text(data.nextCursor ?? data.cursor);
+    const next = text2(data.nextCursor ?? data.cursor);
     if (!next) return rows;
     const lastActivity = time(page.at(-1)?.lastActivityAt);
     if (lastActivity && lastActivity < now - activityWindow && !await hasWorkers) return rows;
@@ -260,7 +288,7 @@ async function workerInventory(run) {
       ...cursor ? ["--cursor", cursor] : []
     );
     for (const entry of list(data.workers)) entries.set(dispatch(entry.dispatchId), entry);
-    const next = text(optional(data.page).nextCursor, Infinity);
+    const next = text2(optional(data.page).nextCursor, Infinity);
     if (!next) return entries;
     if (cursors.has(next)) throw new Error("pagination_changed");
     cursors.add(next);
@@ -279,9 +307,9 @@ async function workers(run, work, bot, origin, now, inventory, settlements) {
     const info = inventory.get(ref);
     const projection = optional(info?.projection);
     const evidence = optional(projection.evidence);
-    const handle = text(info?.agentTerminalHandle ?? optional(info?.resource).terminalHandle);
+    const handle = text2(info?.agentTerminalHandle ?? optional(info?.resource).terminalHandle);
     if (handle) handles.add(identifier(handle));
-    const workspace = text(optional(projection.workspace).id, Infinity);
+    const workspace = text2(optional(projection.workspace).id, Infinity);
     const state = sessionState(entry.state);
     const uncertain = () => {
       if (workspace && (!handle || handle.startsWith("structworker_"))) uncertainWorkspaces.add(workspace);
@@ -298,7 +326,7 @@ async function workers(run, work, bot, origin, now, inventory, settlements) {
     const row = {
       id: "worker:" + bot + ":" + ref,
       source: "Bot \u30EF\u30FC\u30AB\u30FC",
-      title: text(entry.title) || copy("Worker", "\u30EF\u30FC\u30AB\u30FC"),
+      title: text2(entry.title) || copy("Worker", "\u30EF\u30FC\u30AB\u30FC"),
       origin,
       state,
       at,
@@ -307,9 +335,10 @@ async function workers(run, work, bot, origin, now, inventory, settlements) {
     let verified = false;
     try {
       const detail = await run("orchestration", "worker-show", "--dispatch", ref, "--full");
-      const info2 = record(detail.dispatch);
+      const info2 = record2(detail.dispatch);
       const observed = optional(detail.observation);
       verified = info2.id === ref && observed.exactWorker === true;
+      if (info2.id === ref) row.launch = workerLaunch(detail);
       if (verified) {
         if (info2.assigneePaneKey) panes.add(String(info2.assigneePaneKey));
         if (info2.assigneeHandle) handles.add(identifier(info2.assigneeHandle));
@@ -342,10 +371,10 @@ async function collect(run, clock = Date.now) {
       run("terminal", "list").then(async (value) => {
         if (value.truncated && typeof value.totalCount === "number" && Number.isSafeInteger(value.totalCount) && value.totalCount > 0) value = await run("terminal", "list", "--limit", String(value.totalCount));
         if (value.truncated) throw new Error("list_truncated");
-        return list(value.terminals).filter((terminal) => terminal.executionHostId === "local" && terminal.connected === true && terminal.orphaned === false && text(terminal.worktreeId)).flatMap((terminal) => {
-          const tab = text(terminal.tabId);
-          const leaf = text(terminal.leafId);
-          const paneKey = tab && leaf ? tab + ":" + leaf : text(terminal.recordedPaneKey);
+        return list(value.terminals).filter((terminal) => terminal.executionHostId === "local" && terminal.connected === true && terminal.orphaned === false && text2(terminal.worktreeId)).flatMap((terminal) => {
+          const tab = text2(terminal.tabId);
+          const leaf = text2(terminal.leafId);
+          const paneKey = tab && leaf ? tab + ":" + leaf : text2(terminal.recordedPaneKey);
           return paneKey ? [{ ...terminal, paneKey }] : [];
         });
       }).catch((error) => {
@@ -359,9 +388,10 @@ async function collect(run, clock = Date.now) {
     const occupied = /* @__PURE__ */ new Set();
     const rows = agents2.flatMap((agent) => {
       if (agent.kind !== "chat" && agent.kind !== "terminal") throw new Error("unknown_session_kind");
-      const pane = text(agent.paneKey);
+      const pane = text2(agent.paneKey);
       const id = agent.orcaSessionId ? session(agent.orcaSessionId) : "";
-      const host = agent.hostId === "local" ? "local" : text(agent.hostId);
+      const agentName = text2(agent.agent);
+      const host = agent.hostId === "local" ? "local" : text2(agent.hostId);
       if (host !== "local" || !id && !pane) throw new Error("source_mismatch");
       const targets = terminals.filter((terminal) => terminal.paneKey === pane && terminal.worktreeId === agent.worktreeId);
       const target = agent.kind === "terminal" && pane && targets.length === 1 ? targets[0] : void 0;
@@ -371,16 +401,17 @@ async function collect(run, clock = Date.now) {
       return [{
         id: agent.kind === "chat" ? "chat:" + id : "terminal:" + JSON.stringify([id, pane]),
         source: agent.kind === "chat" ? "Orca \u30C1\u30E3\u30C3\u30C8" : "Orca \u30BF\u30FC\u30DF\u30CA\u30EB",
-        title: text(agent.title) || text(agent.agent) || copy("Session", "\u30BB\u30C3\u30B7\u30E7\u30F3"),
-        origin: text(agent.workspace) || text(agent.repo) || copy("This Mac", "\u3053\u306EMac"),
+        title: text2(agent.title) || agentName || copy("Session", "\u30BB\u30C3\u30B7\u30E7\u30F3"),
+        origin: text2(agent.workspace) || text2(agent.repo) || copy("This Mac", "\u3053\u306EMac"),
         state: sessionState(agent.state),
         at,
         ref: id ? "orca_session_id:" + id : pane,
         pane,
-        workspace: text(agent.worktreeId),
+        workspace: text2(agent.worktreeId),
         target: target ? identifier(target.handle) : void 0,
         stateAt: agent.kind === "terminal" && time(agent.updatedAt) <= now ? time(agent.updatedAt) : void 0,
-        targetIncarnation: text(target?.incarnationId) || void 0
+        targetIncarnation: text2(target?.incarnationId) || void 0,
+        launch: agentName ? { agent: agentName } : void 0
       }];
     });
     for (const terminal of terminals) {
@@ -389,15 +420,15 @@ async function collect(run, clock = Date.now) {
       rows.push({
         id: "terminal-ui:" + handle,
         source: "Orca \u30BF\u30FC\u30DF\u30CA\u30EB",
-        title: text(terminal.title) || copy("Terminal", "\u30BF\u30FC\u30DF\u30CA\u30EB"),
-        origin: text(terminal.branch) || copy("This Mac", "\u3053\u306EMac"),
+        title: text2(terminal.title) || copy("Terminal", "\u30BF\u30FC\u30DF\u30CA\u30EB"),
+        origin: text2(terminal.branch) || copy("This Mac", "\u3053\u306EMac"),
         state: "unknown",
         at: terminal.lastOutputAt,
         ref: handle,
         pane: terminal.paneKey,
         target: handle,
-        workspace: text(terminal.worktreeId),
-        targetIncarnation: text(terminal.incarnationId) || void 0
+        workspace: text2(terminal.worktreeId),
+        targetIncarnation: text2(terminal.incarnationId) || void 0
       });
     }
     return rows;
@@ -411,14 +442,15 @@ async function collect(run, clock = Date.now) {
     for (let i = 0; i < bots.length; i += 3) {
       await Promise.all(bots.slice(i, i + 3).map(async (entry) => {
         const bot = identifier(entry.id);
-        const origin = text(entry.name) || bot;
+        const origin = text2(entry.name) || bot;
+        const agent = text2(entry.agent);
         const settlements = /* @__PURE__ */ new Map();
         const workResult = run("bot", "work", "list", "--bot", bot).then((data) => list(data.items));
         const hasWorkers = workResult.then((work) => work.length > 0, () => false);
         const itemResult = capture(
           bot + ":items",
           joinCopy([origin, copy("Items", "\u9805\u76EE")], " / "),
-          () => items(run, bot, origin, clock, settlements, hasWorkers)
+          () => items(run, bot, origin, agent, clock, settlements, hasWorkers)
         );
         const [itemBatch, workerBatch, chats] = await Promise.all([
           itemResult,
@@ -481,11 +513,11 @@ async function itemPage(run, row, after) {
     identifier(row.ref),
     ...after ? ["--after", identifier(after)] : []
   );
-  const item = record(data.item);
+  const item = record2(data.item);
   if (item.uid !== row.ref || row.bot && optional(item.owner).botId !== row.bot) {
     throw new Error("source_mismatch");
   }
-  return { item, events: list(data.events), next: text(data.nextCursor) };
+  return { item, events: list(data.events), next: text2(data.nextCursor) };
 }
 function itemTransitions(events, after) {
   const seen = /* @__PURE__ */ new Set();
@@ -495,7 +527,7 @@ function itemTransitions(events, after) {
     const id = identifier(event.id);
     if (seen.has(id)) continue;
     seen.add(id);
-    const fields = record(event.data);
+    const fields = record2(event.data);
     const from = itemState(fields.from);
     const to = itemState(fields.to);
     const at = time(event.at);
@@ -509,7 +541,7 @@ function itemTransitions(events, after) {
 async function itemHistory(run, row, after) {
   const { item, events, next } = await itemPage(run, row, after);
   if (next) throw new Error("history_incomplete");
-  return { entries: itemTransitions(events, after), cursor: text(item.lastEventId) };
+  return { entries: itemTransitions(events, after), cursor: text2(item.lastEventId) };
 }
 
 // src/item-images.ts
@@ -619,10 +651,10 @@ function recent(source, entries, limited) {
 }
 function decisions(value, isAsk) {
   return (value == null ? [] : list(value)).flatMap((decision) => {
-    const prompt = text(isAsk ? decision.prompt : decision.question, Infinity);
+    const prompt = text2(isAsk ? decision.prompt : decision.question, Infinity);
     const options = list((isAsk ? decision.options : decision.replies) ?? []).flatMap((option) => {
-      const label = text(option.label, Infinity);
-      const detail = text(option.detail, Infinity);
+      const label = text2(option.label, Infinity);
+      const detail = text2(option.detail, Infinity);
       return label ? [detail ? label + " \u2014 " + detail : label] : [];
     });
     return prompt ? [{ prompt, options }] : [];
@@ -630,7 +662,7 @@ function decisions(value, isAsk) {
 }
 function currentQuestion(item, events) {
   const current = optional(item.question);
-  const questionEvent = item.status === "needs_you" ? text(current.eventId) : "";
+  const questionEvent = item.status === "needs_you" ? text2(current.eventId) : "";
   const eventId = pendingQuestionId(item);
   if (!eventId) return;
   const event = events.find((entry) => entry.id === eventId && entry.kind === "commented" && optional(entry.actor).kind !== "owner");
@@ -638,8 +670,8 @@ function currentQuestion(item, events) {
   const ask = optional(data.ask);
   const source = eventId === questionEvent ? current : {};
   const lines = decisions(source.decisions ?? ask.questions, source.decisions == null);
-  const context = text(ask.context, Infinity);
-  const prompt = context || (lines.length ? "" : text(source.text ?? data.text, Infinity));
+  const context = text2(ask.context, Infinity);
+  const prompt = context || (lines.length ? "" : text2(source.text ?? data.text, Infinity));
   if (!prompt && !lines.length) return;
   if (!context && lines.length === 1) return { eventId, ...lines[0] };
   return { eventId, prompt, options: [], ...lines.length ? { decisions: lines } : {} };
@@ -649,7 +681,7 @@ function replyQuestions(item, event) {
   const question = optional(item.question);
   const data = optional(event?.data);
   if (item.status !== "needs_you" || time(item.snoozedUntil) > Date.now() || question.eventId !== event?.id || event?.kind !== "commented" || optional(event.actor).kind !== "bot" || optional(event.actor).botId !== owner.botId || data.answers != null || !time(event.at) || time(event.at) > 864e13 || !Array.isArray(question.decisions) || !Array.isArray(optional(data.ask).questions)) return [];
-  const normalized = (value) => text(value, Infinity);
+  const normalized = (value) => text2(value, Infinity);
   const singleLine = (value) => !!value && !/[\r\n\t]/.test(value);
   const fromSnapshot = list(question.decisions);
   const fromEvent = list(optional(data.ask).questions);
@@ -677,8 +709,8 @@ async function readReplyTarget(run, row, questionId, index) {
   const event = events.find((entry) => entry.id === questionId);
   const question = replyQuestions(item, event)[index];
   if (!event || !question || events.some((entry) => optional(entry.data).answers === questionId)) return;
-  const bot = text(optional(item.owner).name, Infinity);
-  const title = text(item.title, Infinity);
+  const bot = text2(optional(item.owner).name, Infinity);
+  const title = text2(item.title, Infinity);
   const number = item.number;
   if (!bot || !title || typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) return;
   return { bot, title, number, at: time(event.at), question };
@@ -698,14 +730,14 @@ async function readItemReplyTarget(run, row, questionId, index) {
     return await readReplyTarget(run, row, active, 0) ?? "choose";
   }
   if (state === "unknown") return;
-  const bot = text(optional(item.owner).name, Infinity);
-  const title = text(item.title, Infinity);
+  const bot = text2(optional(item.owner).name, Infinity);
+  const title = text2(item.title, Infinity);
   const number = item.number;
   if (!bot || !title || typeof number !== "number" || !Number.isSafeInteger(number) || number < 1) return;
   return { bot, title, number, state, snoozed: time(item.snoozedUntil) > Date.now() };
 }
 function pendingQuestionId(item) {
-  return text(item.waitingAsk) || (item.status === "needs_you" ? text(optional(item.question).eventId) : "");
+  return text2(item.waitingAsk) || (item.status === "needs_you" ? text2(optional(item.question).eventId) : "");
 }
 async function itemActivity(events, snapshot, partial) {
   const comments = events.filter((event) => event.kind === "commented");
@@ -745,7 +777,7 @@ function itemSpeaker(actor, item) {
     case "bot": {
       const id = typeof actor.botId === "string" && actor.botId;
       if (!id) return { author: copy("Bot", "\u5BFE\u8C61Bot") };
-      const author = id === owner.botId ? text(owner.name) || copy("Bot", "\u5BFE\u8C61Bot") : id === maker.botId ? text(maker.name) || copy("Bot", "\u5BFE\u8C61Bot") : copy("Another Bot", "\u5225\u306EBot");
+      const author = id === owner.botId ? text2(owner.name) || copy("Bot", "\u5BFE\u8C61Bot") : id === maker.botId ? text2(maker.name) || copy("Bot", "\u5BFE\u8C61Bot") : copy("Another Bot", "\u5225\u306EBot");
       return { author, speaker: { side: "agent", id } };
     }
     default:
@@ -780,11 +812,11 @@ async function botDetail(run, row, observed, shownQuestion, current = () => true
   const answered = previous && unique.some((event) => event.kind === "commented" && optional(event.actor).kind === "owner" && optional(event.data).answers === previous);
   const questionStatus = changed && question ? "replaced" : changed && answered && state !== "input" ? "answered" : !question && (state === "input" || previous) ? "unverified" : void 0;
   if (question && targets.length && !answered && process.platform === "darwin") question.targets = targets;
-  const botName = text(optional(snapshot.owner).name) || row.bot || copy("Bot", "\u5BFE\u8C61Bot");
+  const botName = text2(optional(snapshot.owner).name) || row.bot || copy("Bot", "\u5BFE\u8C61Bot");
   const itemName = typeof snapshot.number === "number" ? "#" + String(snapshot.number) : row.ref;
   const home = copy("Bot \u201C" + botName + "\u201D Home", "Bot\u300C" + botName + "\u300D\u306E Home");
   const step = state === "input" ? copy("Needs you", "\u5165\u529B\u5F85\u3061") : copy("Items", "\u9805\u76EE");
-  const itemTitle = text(snapshot.title);
+  const itemTitle = text2(snapshot.title);
   const snoozed = time(snapshot.snoozedUntil) > Date.now();
   if (!current()) throw new Error("outside_activity_window");
   const [canOpen, relatedActivity, activity] = await Promise.all([
@@ -806,7 +838,7 @@ async function botDetail(run, row, observed, shownQuestion, current = () => true
     question,
     questionStatus,
     transitions: transitions.slice(0, 100),
-    reason: state === "external" ? text(optional(snapshot.wait).text ?? optional(snapshot.wait).reason, Infinity) || void 0 : void 0,
+    reason: state === "external" ? text2(optional(snapshot.wait).text ?? optional(snapshot.wait).reason, Infinity) || void 0 : void 0,
     activity,
     relatedActivity,
     issue: page.next ? copy("Showing part of the Bot Item history.", "Bot Item\u5C65\u6B74\u306E\u4E00\u90E8\u3092\u8868\u793A\u3057\u3066\u3044\u307E\u3059\u3002") : void 0,
@@ -829,7 +861,7 @@ async function uniqueLocalBot(run, botId) {
   return Array.isArray(data.unreachable) && data.unreachable.length === 0 && matches.length === 1 && matches[0].server == null;
 }
 async function relatedBotConversation(run, row, chat, botName) {
-  const id = text(chat.id, 256);
+  const id = text2(chat.id, 256);
   if (!row.bot || !id || chat.gone === true) return;
   const source = copy("Bot chat", "Bot \u30C1\u30E3\u30C3\u30C8");
   try {
@@ -838,11 +870,11 @@ async function relatedBotConversation(run, row, chat, botName) {
     if (data.bot !== botName || matches.length !== 1) throw new Error("source_mismatch");
     const conversation = matches[0];
     const activity = await agentConversation(run, "orca_session_id:" + identifier(id), "chat", source);
-    const title = text(conversation.title);
+    const title = text2(conversation.title);
     if (conversation.closed === false) {
       const home = copy("Bot \u201C" + botName + "\u201D", "Bot\u300C" + botName + "\u300D");
       if (conversation.home === true) activity.navigationHint = joinCopy([home, "Home Chat"], " \u2192 ");
-      else if (title && list(data.chats).filter((entry) => text(entry.title) === title && entry.closed === false).length === 1) {
+      else if (title && list(data.chats).filter((entry) => text2(entry.title) === title && entry.closed === false).length === 1) {
         activity.navigationHint = joinCopy([home, "Chats", copy("\u201C" + title + "\u201D", "\u300C" + title + "\u300D")], " \u2192 ");
       }
     }
@@ -916,8 +948,8 @@ async function sessionDetail(run, row) {
       if (!sameSession(session2.orcaSessionId, row.ref) || session2.kind !== "chat") throw new Error("source_mismatch");
       const matches = list(session2.places).filter((place) => sameSession(place.orcaSessionId, row.ref) && place.kind === "chat" && place.hostId === "local" && place.paneKey === row.pane && place.worktreeId === row.workspace);
       if (matches.length === 1 && row.pane && row.workspace) {
-        const tab = text(matches[0].title) || row.title;
-        const where = [text(matches[0].repo), text(matches[0].workspace)].filter(Boolean).join(" / ") || row.origin;
+        const tab = text2(matches[0].title) || row.title;
+        const where = [text2(matches[0].repo), text2(matches[0].workspace)].filter(Boolean).join(" / ") || row.origin;
         detail.navigationHint = copy(
           "Search for \u201C" + display(tab, "en") + "\u201D in the Orca jump palette (\u2318J by default) and open the existing chat in \u201C" + display(where, "en") + "\u201D on this Mac.",
           "Orca\u306E\u30B8\u30E3\u30F3\u30D7\u30D1\u30EC\u30C3\u30C8\uFF08\u65E2\u5B9A \u2318J\uFF09\u3067\u300C" + display(tab, "ja") + "\u300D\u3092\u691C\u7D22\u3057\u3001\u3053\u306EMac\u306E\u300C" + display(where, "ja") + "\u300D\u306B\u3042\u308B\u65E2\u5B58\u30C1\u30E3\u30C3\u30C8\u3092\u958B\u304D\u307E\u3059\u3002"
@@ -931,7 +963,7 @@ async function sessionDetail(run, row) {
     if (row.ref.startsWith("orca_session_id:")) {
       detail.activity = await agentConversation(run, row.ref, chat ? "chat" : "terminal", source);
     } else if (terminalOutput && detail.action) {
-      const data = record((await run("terminal", "read", "--terminal", row.ref, "--limit", "40")).terminal);
+      const data = record2((await run("terminal", "read", "--terminal", row.ref, "--limit", "40")).terminal);
       if (data.handle !== row.ref || data.source !== "stream" || !Array.isArray(data.tail) || data.tail.some((line) => typeof line !== "string") || !await terminalMatches(run, row)) {
         throw new Error("source_mismatch");
       }
@@ -954,7 +986,7 @@ async function workerConversation(run, row) {
   const source = copy("Bot worker conversation", "Bot \u30EF\u30FC\u30AB\u30FC\u306E\u4F1A\u8A71");
   try {
     const data = await run("orchestration", "worker-show", "--dispatch", row.ref, "--full");
-    const worker = record(data.dispatch);
+    const worker = record2(data.dispatch);
     if (worker.id !== row.ref || optional(data.observation).exactWorker !== true) throw new Error("source_mismatch");
     const ref = "orca_session_id:" + identifier(worker.assigneeSessionId).replace(/^orca_session_id:/, "");
     const result = await run("agent", "show", ref);
@@ -962,12 +994,12 @@ async function workerConversation(run, row) {
       throw new Error("source_mismatch");
     }
     const activity = await agentConversation(run, ref, result.kind, source);
-    const places = list(result.places ?? []).filter((place) => place.hostId === "local" && place.kind === result.kind && sameSession(place.orcaSessionId, ref) && text(place.title) && text(place.workspace));
+    const places = list(result.places ?? []).filter((place) => place.hostId === "local" && place.kind === result.kind && sameSession(place.orcaSessionId, ref) && text2(place.title) && text2(place.workspace));
     if (places.length === 1) {
       const place = places[0];
       activity.navigationHint = copy(
-        "Reply in the existing " + (result.kind === "chat" ? "chat" : "terminal") + " \u201C" + text(place.title) + "\u201D in \u201C" + text(place.workspace) + "\u201D.",
-        "\u300C" + text(place.workspace) + "\u300D\u306B\u3042\u308B\u65E2\u5B58\u306E" + (result.kind === "chat" ? "\u30C1\u30E3\u30C3\u30C8" : "\u30BF\u30FC\u30DF\u30CA\u30EB") + "\u300C" + text(place.title) + "\u300D\u304C\u30EF\u30FC\u30AB\u30FC\u306E\u5165\u529B\u5148\u3067\u3059\u3002"
+        "Reply in the existing " + (result.kind === "chat" ? "chat" : "terminal") + " \u201C" + text2(place.title) + "\u201D in \u201C" + text2(place.workspace) + "\u201D.",
+        "\u300C" + text2(place.workspace) + "\u300D\u306B\u3042\u308B\u65E2\u5B58\u306E" + (result.kind === "chat" ? "\u30C1\u30E3\u30C3\u30C8" : "\u30BF\u30FC\u30DF\u30CA\u30EB") + "\u300C" + text2(place.title) + "\u300D\u304C\u30EF\u30FC\u30AB\u30FC\u306E\u5165\u529B\u5148\u3067\u3059\u3002"
       );
     }
     return activity;
@@ -977,9 +1009,9 @@ async function workerConversation(run, row) {
 }
 async function terminalMatches(run, row) {
   if (!row.target || !row.pane || !row.workspace) return false;
-  const info = record((await run("terminal", "show", "--terminal", row.target)).terminal);
+  const info = record2((await run("terminal", "show", "--terminal", row.target)).terminal);
   const pane = info.tabId && info.leafId ? info.tabId + ":" + info.leafId : info.recordedPaneKey;
-  return info.handle === row.target && info.connected === true && info.orphaned === false && info.executionHostId === "local" && info.worktreeId === row.workspace && pane === row.pane && (text(info.incarnationId) || void 0) === row.targetIncarnation;
+  return info.handle === row.target && info.connected === true && info.orphaned === false && info.executionHostId === "local" && info.worktreeId === row.workspace && pane === row.pane && (text2(info.incarnationId) || void 0) === row.targetIncarnation;
 }
 
 // src/native-reply.ts
@@ -1113,7 +1145,7 @@ function boundQuestion(state, scope, target) {
 function emptyComposer(state, scope, bot) {
   const nodes = state.nodes.filter((node) => under(node, scope));
   const input = commentComposer(state, scope);
-  if (!input || ![placeholder, "Reply to " + bot + "\u2026"].some((text2) => (input.label === "text entry area (settable) \u30B3\u30E1\u30F3\u30C8 " + text2 || input.label === "text entry area (settable) Comment " + text2) && nodes.some((node) => node.parent === input && node.label === "text " + text2))) return;
+  if (!input || ![placeholder, "Reply to " + bot + "\u2026"].some((text3) => (input.label === "text entry area (settable) \u30B3\u30E1\u30F3\u30C8 " + text3 || input.label === "text entry area (settable) Comment " + text3) && nodes.some((node) => node.parent === input && node.label === "text " + text3))) return;
   if (!nodes.some((node) => /^button \(disabled\) (?:コメント|Comment)$/.test(node.label))) return;
   return input;
 }
