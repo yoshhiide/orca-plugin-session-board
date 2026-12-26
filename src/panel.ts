@@ -1,6 +1,6 @@
 import { display, language, replyMessages, type Copy } from './language'
 import { launchLines } from './launch'
-import { isBot, sourceNames, states, type Board, type Detail, type Source, type State } from './model'
+import { isBot, sourceNames, states, type Board, type Detail, type Row, type Source, type State } from './model'
 import type {} from './protocol'
 import { renderActivity } from './activity-view'
 
@@ -193,6 +193,18 @@ function rowButton(id: string) {
   return [...results.querySelectorAll('button')].find(control => control.dataset.row === id)
 }
 
+// Keep the field names available to screen readers and bilingual search.
+function launchElements(row: Row, detail = false) {
+  const descriptions = launchLines(row, locale)
+  return launchLines(row, locale, 'compact').map((text, index) => {
+    const line = detail ? node('p', '', 'small detail-launch') : node('span', '', 'row-line')
+    const visible = node('span', text, detail ? '' : 'row-launch')
+    visible.setAttribute('aria-hidden', 'true')
+    line.append(visible, node('span', descriptions[index], 'sr-only'))
+    return line
+  })
+}
+
 function render() {
   selectControls(tabbar, filter)
   selectControls(viewbar, layout)
@@ -250,12 +262,7 @@ function render() {
         time.dateTime = new Date(row.at).toISOString()
         secondary.append(time)
       }
-      control.append(primary, secondary)
-      for (const launch of launchLines(row, locale)) {
-        const line = node('span', '', 'row-line')
-        line.append(node('span', launch, 'row-launch'))
-        control.append(line)
-      }
+      control.append(primary, secondary, ...launchElements(row))
       const item = node('li')
       item.className = 'entry-row'
       item.append(control)
@@ -329,7 +336,7 @@ function renderDetails() {
   const badge = node('span', label(states[state]) + (row.stale ? t(' (unavailable)', '（取得不能）') : ''), 'badge ' + state)
   details.replaceChildren(meta, badge)
   if (row.at) details.append(node('p', t('Updated: ', '更新：') + stamp(row.at), 'small detail-updated'))
-  for (const line of launchLines(row, locale)) details.append(node('p', line, 'small detail-launch'))
+  details.append(...launchElements(row, true))
   // Orca's CLI records a model and effort only for workers it launched.
   if (!row.workers?.length && row.launch && !row.launch.model && !row.launch.effort) details.append(node('p',
     t('Orca does not report the model or effort here.', 'モデルと推論レベルはOrcaから通知されません。'), 'small detail-launch'))

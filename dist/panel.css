@@ -174,5 +174,5 @@ main > section.board { grid-template-columns: repeat(auto-fit, minmax(min(100%, 
 .activity .activity-image { display: block; max-width: min(210px, 100%); border-color: var(--orca-border, GrayText); }
 .activity .activity-image img { max-width: 100%; max-height: 160px; }
 .activity figcaption { color: var(--orca-muted-foreground, GrayText); font-size: 11px; margin-top: 4px; }
-.activity .message[data-repeat] header strong { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.sr-only, .activity .message[data-repeat] header strong { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .activity .message[data-repeat] header:not(:has(time)) { margin: 0; height: 0; }
